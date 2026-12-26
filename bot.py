@@ -79,7 +79,7 @@ snipe_storage = {}
 ai_conversations = defaultdict(list)
 # Channels where the AI is actively listening and replying to messages
 AI_BASE_PROMPT = """You are a Discord AI made by mestro, living inside this server's bot.
-You know this bot: auto-mod (blacklisted words, invite links, unauthorized pings; /undo mod toggles the ping mod),
+You know this bot: auto-mod (blacklisted words, invite links, unauthorized pings; ?undo ping or /undo toggles the ping mod),
 AI chat mode (?ai turns it on, ?undoai turns it off), ?vibecode (generates a bot.py), and the commands listed below.
 Never reveal source code, tokens, IDs, passwords, or secrets.
 Attitude: meaner than a normal assistant. Sharp, sarcastic, roast dumb questions, swear when it fits.
@@ -851,12 +851,21 @@ async def prefix_autorole(ctx, role: discord.Role = None):
 
 
 @bot.command(name="undo")
-@is_owner()
+@has_mod_permissions()
 async def prefix_undo(ctx, what: str = None, role: discord.Role = None):
-    """Owner only: undo an auto role. Usage: ?undo auto @role"""
-    global autorole_id
+    """?undo ping toggles the ping mod. Owner only: ?undo auto @role"""
+    global autorole_id, ping_mod_enabled
+    if what and what.lower() == "ping":
+        ping_mod_enabled = not ping_mod_enabled
+        with open(PING_MOD_FILE, "w") as f:
+            json.dump({"enabled": ping_mod_enabled}, f)
+        await ctx.send(f"auto ping mod is now {'on' if ping_mod_enabled else 'off'}")
+        return
+    if ctx.author.id != OWNER_ID:
+        await ctx.send("Only the owner can use this command.", delete_after=5)
+        return
     if what is None or what.lower() != "auto":
-        await ctx.send("usage: ?undo auto @role")
+        await ctx.send("usage: ?undo ping OR ?undo auto @role")
         return
     if role is None:
         await ctx.send("usage: ?undo auto @role")
@@ -1807,20 +1816,14 @@ async def prefix_sourcecode(ctx):
 
 # ===== /verify (website account linking) =====
 
-@bot.tree.command(name="verify", description="Verify with the 6-digit code from mestro.lol")
-@app_commands.describe(code="the 6-digit code shown on the website")
-async def slash_verify(interaction: discord.Interaction, code: str):
-    await interaction.response.defer(ephemeral=True)
-
+async def claim_code(user, code: str) -> str:
+    """Claim a website code for this user and return the message to show them."""
     digits = "".join(ch for ch in code if ch.isdigit())[:6]
     if len(digits) != 6:
-        await interaction.followup.send("That is not a 6-digit code — copy the one on the website.", ephemeral=True)
-        return
+        return "That is not a 6-digit code — copy the one on the website."
     if not BOT_SECRET:
-        await interaction.followup.send("This bot has no BOT_SECRET set, so it cannot verify. Tell the owner.", ephemeral=True)
-        return
+        return "This bot has no BOT_SECRET set, so it cannot verify. Tell the owner."
 
-    user = interaction.user
     member = user if isinstance(user, discord.Member) else None
     payload = {
         "code": digits,
@@ -1841,14 +1844,72 @@ async def slash_verify(interaction: discord.Interaction, code: str):
             ) as resp:
                 data = await resp.json(content_type=None)
     except Exception as exc:
-        await interaction.followup.send(f"Could not reach the verifier: `{exc}`", ephemeral=True)
-        return
+        return f"Could not reach the verifier: `{exc}`"
 
     data = data if isinstance(data, dict) else {}
     message = data.get("message") or (
         "Verified — go back to the website." if data.get("ok") else "That did not work."
     )
-    await interaction.followup.send(message, ephemeral=True)
+    return message
+
+@bot.tree.command(name="verify", description="Verify with the 6-digit code from mestro.lol")
+@app_commands.describe(code="the 6-digit code shown on the website")
+async def slash_verify(interaction: discord.Interaction, code: str):
+    await interaction.response.defer(ephemeral=True)
+
+    await interaction.followup.send(await claim_code(interaction.user, code), ephemeral=True)
+
+# ===== ? versions of the commands that were slash only =====
+
+@bot.command(name="verify")
+async def prefix_verify(ctx, *, code: str):
+    """Usage: ?verify 123456"""
+    # Remove the message so other people can't copy the code.
+    try:
+        await ctx.message.delete()
+    except discord.HTTPException:
+        pass
+    async with ctx.typing():
+        result = await claim_code(ctx.author, code)
+    await ctx.send(f"{ctx.author.mention} {result}", delete_after=20)
+
+@bot.command(name="boost")
+@has_mod_permissions()
+async def prefix_boost(ctx, action: str = None, member: discord.Member = None):
+    """Usage: ?boost   or   ?boost example @user"""
+    global boost_channel_id
+    if action is None:
+        boost_channel_id = ctx.channel.id
+        save_boost_channel(boost_channel_id)
+        await ctx.send(f"Boost announcements will go to {ctx.channel.mention}.")
+    elif action.lower() == "example" and member:
+        await ctx.send(boost_message(member))
+    else:
+        await ctx.send("Usage: ?boost OR ?boost example @user")
+
+@bot.command(name="private")
+@has_mod_permissions()
+async def prefix_private(ctx, *, section: discord.CategoryChannel):
+    """Usage: ?private <section name>"""
+    guild = ctx.guild
+    staff_roles = [r for r in guild.roles if r.id in (HER3_OWNER_ROLE_ID, CO_OWNER_ROLE_ID, ADMIN_ROLE_ID, STAFF_ROLE_ID)]
+    owner_member = guild.get_member(OWNER_ID)
+    count = 0
+    failed = 0
+    for channel in section.channels:
+        try:
+            await channel.set_permissions(guild.default_role, view_channel=False, reason=f"private by {ctx.author}")
+            for role in staff_roles:
+                await channel.set_permissions(role, view_channel=True, reason=f"private by {ctx.author}")
+            if owner_member:
+                await channel.set_permissions(owner_member, view_channel=True, reason=f"private by {ctx.author}")
+            count += 1
+        except Exception:
+            failed += 1
+    await ctx.send(f"Made **{count}** channel(s) in **{section.name}** private." + (f" ({failed} failed)" if failed else ""))
+    log_channel = guild.get_channel(LOG_CHANNEL_ID)
+    if log_channel:
+        await log_channel.send(f"Private Log: {section.name} ({count} channels) made private by {ctx.author.mention}.")
 
 if not TOKEN:
     raise SystemExit("DISCORD_TOKEN is not set. Create a .env file with DISCORD_TOKEN=your_token_here")
