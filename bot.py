@@ -23,16 +23,33 @@ intents.members = True
 intents.guilds = True
 intents.moderation = True
 
-ALLOWED_GUILD_IDS = {1547002081578328104, 1557933087470391348}
+ALLOWED_GUILD_IDS = {
+    1547002081578328104,
+    1557933087470391348,
+    1586378932016513077,
+    1586066570021445754,
+}
 _extra = os.getenv("ALLOWED_GUILD_IDS", "")
 ALLOWED_GUILD_IDS |= {int(x) for x in _extra.replace(" ", "").split(",") if x.isdigit()}
+
+# Users who may only use commands in one server, where they also get moderator commands.
+# OWNER_ID can use every command anywhere.
+SINGLE_GUILD_USERS = {1486067028736479335: 1586378932016513077}
+
+
+def may_use_bot(user_id, guild_id) -> bool:
+    if user_id == OWNER_ID:
+        return True
+    if user_id in SINGLE_GUILD_USERS:
+        return guild_id == SINGLE_GUILD_USERS[user_id]
+    return guild_id in ALLOWED_GUILD_IDS
 
 
 class GuildTree(discord.app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.guild_id not in ALLOWED_GUILD_IDS:
+        if not may_use_bot(interaction.user.id, interaction.guild_id):
             if not interaction.response.is_done():
-                await interaction.response.send_message("This bot is not enabled for this server.", ephemeral=True)
+                await interaction.response.send_message("You can't use this bot here.", ephemeral=True)
             return False
         return True
 
@@ -42,7 +59,7 @@ bot = commands.Bot(command_prefix="?", intents=intents, tree_cls=GuildTree)
 
 @bot.check
 async def only_allowed_guilds(ctx):
-    return ctx.guild is not None and ctx.guild.id in ALLOWED_GUILD_IDS
+    return may_use_bot(ctx.author.id, ctx.guild.id if ctx.guild else None)
 
 OWNER_ID = 1447021186835025921
 MEMBER_ROLE_ID = 1570160626095882270
@@ -144,6 +161,8 @@ def has_mod_permissions():
     async def predicate(ctx):
         if ctx.author.id == OWNER_ID:
             return True
+        if ctx.author.id in SINGLE_GUILD_USERS:
+            return may_use_bot(ctx.author.id, ctx.guild.id)
         role_ids = [role.id for role in ctx.author.roles]
         return any(rid in role_ids for rid in [HER3_OWNER_ROLE_ID, CO_OWNER_ROLE_ID, ADMIN_ROLE_ID, STAFF_ROLE_ID])
     return commands.check(predicate)
@@ -204,6 +223,8 @@ ping_mod_enabled = load_ping_mod_enabled()
 def is_authorized_interaction(interaction: discord.Interaction):
     if interaction.user.id == OWNER_ID:
         return True
+    if interaction.user.id in SINGLE_GUILD_USERS:
+        return may_use_bot(interaction.user.id, interaction.guild_id)
     role_ids = [role.id for role in interaction.user.roles]
     return any(rid in role_ids for rid in [HER3_OWNER_ROLE_ID, CO_OWNER_ROLE_ID, ADMIN_ROLE_ID, STAFF_ROLE_ID])
 
@@ -315,7 +336,12 @@ SWEAR_IMAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swe
 
 @bot.event
 async def on_message(message):
-    if message.author.bot or not message.guild or message.guild.id not in ALLOWED_GUILD_IDS:
+    if message.author.bot:
+        return
+    if not message.guild or message.guild.id not in ALLOWED_GUILD_IDS:
+        # Auto-mod stays off here; only the owner's commands run.
+        if message.author.id == OWNER_ID:
+            await bot.process_commands(message)
         return
 
     if SWEAR_RE.search(message.content) and not message.content.startswith("?"):
