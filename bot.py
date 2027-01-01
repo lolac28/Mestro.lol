@@ -28,6 +28,7 @@ ALLOWED_GUILD_IDS = {
     1557933087470391348,
     1586378932016513077,
     1586066570021445754,
+    1579952662131253501,
 }
 _extra = os.getenv("ALLOWED_GUILD_IDS", "")
 ALLOWED_GUILD_IDS |= {int(x) for x in _extra.replace(" ", "").split(",") if x.isdigit()}
