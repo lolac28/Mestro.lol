@@ -34,8 +34,13 @@ _extra = os.getenv("ALLOWED_GUILD_IDS", "")
 ALLOWED_GUILD_IDS |= {int(x) for x in _extra.replace(" ", "").split(",") if x.isdigit()}
 
 # Users who may only use commands in one server, where they also get moderator commands.
-# OWNER_ID can use every command anywhere.
+# OWNER_ID and anyone with FULL_ACCESS_ROLE_ID can use every command.
 SINGLE_GUILD_USERS = {1486067028736479335: 1586378932016513077}
+
+
+def has_full_access(user) -> bool:
+    """True for the owner and for members holding the full access role."""
+    return user.id == OWNER_ID or any(r.id == FULL_ACCESS_ROLE_ID for r in getattr(user, "roles", []))
 
 
 def may_use_bot(user_id, guild_id) -> bool:
@@ -48,7 +53,7 @@ def may_use_bot(user_id, guild_id) -> bool:
 
 class GuildTree(discord.app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not may_use_bot(interaction.user.id, interaction.guild_id):
+        if not (has_full_access(interaction.user) or may_use_bot(interaction.user.id, interaction.guild_id)):
             if not interaction.response.is_done():
                 await interaction.response.send_message("You can't use this bot here.", ephemeral=True)
             return False
@@ -60,7 +65,7 @@ bot = commands.Bot(command_prefix="?", intents=intents, tree_cls=GuildTree)
 
 @bot.check
 async def only_allowed_guilds(ctx):
-    return may_use_bot(ctx.author.id, ctx.guild.id if ctx.guild else None)
+    return has_full_access(ctx.author) or may_use_bot(ctx.author.id, ctx.guild.id if ctx.guild else None)
 
 OWNER_ID = 1447021186835025921
 MEMBER_ROLE_ID = 1570160626095882270
@@ -68,6 +73,7 @@ ADMIN_ROLE_ID = 1570161349605073018
 STAFF_ROLE_ID = 1570161055219318833
 CO_OWNER_ROLE_ID = 1570158986412429407
 HER3_OWNER_ROLE_ID = 1570158458093961387
+FULL_ACCESS_ROLE_ID = 1579955136648974557
 LOG_CHANNEL_ID = 1570188562094096405
 
 INVITE_REGEX = re.compile(r"(https?://)?(www\.)?(discord\.(gg|io|me|li|link|plus)|discord(app)?\.com/invite)\/[a-zA-Z0-9]+", re.IGNORECASE)
@@ -160,7 +166,7 @@ AI_ERROR_PREFIXES = ("GROQ_API_KEY", "Groq API error", "Failed to reach Groq")
 
 def has_mod_permissions():
     async def predicate(ctx):
-        if ctx.author.id == OWNER_ID:
+        if has_full_access(ctx.author):
             return True
         if ctx.author.id in SINGLE_GUILD_USERS:
             return may_use_bot(ctx.author.id, ctx.guild.id)
@@ -170,7 +176,7 @@ def has_mod_permissions():
 
 def is_owner():
     async def predicate(ctx):
-        if ctx.author.id == OWNER_ID:
+        if has_full_access(ctx.author):
             return True
         await ctx.send("Only the owner can use this command.", delete_after=5)
         return False
@@ -222,7 +228,7 @@ def load_ping_mod_enabled() -> bool:
 ping_mod_enabled = load_ping_mod_enabled()
 
 def is_authorized_interaction(interaction: discord.Interaction):
-    if interaction.user.id == OWNER_ID:
+    if has_full_access(interaction.user):
         return True
     if interaction.user.id in SINGLE_GUILD_USERS:
         return may_use_bot(interaction.user.id, interaction.guild_id)
@@ -340,8 +346,8 @@ async def on_message(message):
     if message.author.bot:
         return
     if not message.guild or message.guild.id not in ALLOWED_GUILD_IDS:
-        # Auto-mod stays off here; only the owner's commands run.
-        if message.author.id == OWNER_ID:
+        # Auto-mod stays off here; only full access commands run.
+        if has_full_access(message.author):
             await bot.process_commands(message)
         return
 
@@ -388,7 +394,7 @@ async def on_message(message):
         return
 
     # Skip auto-mod for owner and staff
-    is_staff = message.author.id == OWNER_ID or any(
+    is_staff = has_full_access(message.author) or any(
         r.id in (HER3_OWNER_ROLE_ID, CO_OWNER_ROLE_ID, ADMIN_ROLE_ID, STAFF_ROLE_ID)
         for r in getattr(message.author, "roles", [])
     )
@@ -862,7 +868,7 @@ async def prefix_undo(ctx, what: str = None, role: discord.Role = None):
             json.dump({"enabled": ping_mod_enabled}, f)
         await ctx.send(f"auto ping mod is now {'on' if ping_mod_enabled else 'off'}")
         return
-    if ctx.author.id != OWNER_ID:
+    if not has_full_access(ctx.author):
         await ctx.send("Only the owner can use this command.", delete_after=5)
         return
     if what is None or what.lower() != "auto":
@@ -1199,7 +1205,7 @@ async def slash_ban(interaction: discord.Interaction, member: discord.Member, re
 
 @bot.tree.command(name="banlol", description="Fake ban that trolls after 5 seconds (does not actually ban)")
 async def slash_banlol(interaction: discord.Interaction, member: discord.Member):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     await interaction.response.send_message(f"Banned {member.mention}")
@@ -1396,7 +1402,7 @@ async def slash_nick(interaction: discord.Interaction, member: discord.Member, n
 
 @bot.tree.command(name="role", description="Add a role to a user (use action=remove to take it away)")
 async def slash_role(interaction: discord.Interaction, member: discord.Member, role: discord.Role, action: str = "add"):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     try:
@@ -1651,7 +1657,7 @@ async def slash_unbackup(interaction: discord.Interaction):
 
 @bot.tree.command(name="ai", description="Turn the AI on in this channel")
 async def slash_ai(interaction: discord.Interaction):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     if interaction.channel.id in ai_enabled_channels:
@@ -1663,7 +1669,7 @@ async def slash_ai(interaction: discord.Interaction):
 
 @bot.tree.command(name="undoai", description="Turn the AI off in this channel")
 async def slash_undoai(interaction: discord.Interaction):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     if interaction.channel.id in ai_enabled_channels:
@@ -1674,7 +1680,7 @@ async def slash_undoai(interaction: discord.Interaction):
 
 @bot.tree.command(name="roleall", description="Give a role to every member")
 async def slash_roleall(interaction: discord.Interaction, role: discord.Role):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     await interaction.response.send_message(f"Adding **{role.name}** to everyone... this may take a bit.")
@@ -1692,7 +1698,7 @@ async def slash_roleall(interaction: discord.Interaction, role: discord.Role):
 
 @bot.tree.command(name="rickroll", description="Send a rickroll GIF")
 async def slash_rickroll(interaction: discord.Interaction, member: discord.Member = None):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     gif_url = "https://media.tenor.com/x8v1oNUOmg4AAAAC/rickroll-roll.gif"
@@ -1710,7 +1716,7 @@ async def slash_rickroll(interaction: discord.Interaction, member: discord.Membe
 
 @bot.tree.command(name="softban", description="Ban then unban to clear messages")
 async def slash_softban(interaction: discord.Interaction, member: discord.Member, reason: str = "No reason provided"):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     await interaction.response.defer()
@@ -1724,7 +1730,7 @@ async def slash_softban(interaction: discord.Interaction, member: discord.Member
 
 @bot.tree.command(name="hackban", description="Ban a user by ID")
 async def slash_hackban(interaction: discord.Interaction, user_id: str, reason: str = "No reason provided"):
-    if interaction.user.id != OWNER_ID:
+    if not has_full_access(interaction.user):
         await interaction.response.send_message("Only the owner can use this command.", ephemeral=True)
         return
     await interaction.response.defer()
